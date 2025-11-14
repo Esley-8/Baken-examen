@@ -1,5 +1,5 @@
-import mysql from "mysql2";
 import dotenv from 'dotenv'; // Cargar variables de entorno desde .env
+import mysql from "mysql2";
 
 // Cargar variables de entorno (si existe un .env en la raíz)
 dotenv.config();
@@ -80,7 +80,8 @@ const dbPassword = process.env.DB_PASSWORD || '';
 const dbName = process.env.DB_NAME || 'biblioteca';
 const dbPort = process.env.DB_PORT || 3306;
 
-const connection = mysql.createConnection({
+// Crear la conexión real (puede fallar)
+let actualConnection = mysql.createConnection({
   host: dbHost,
   user: dbUser,
   password: dbPassword,
@@ -89,33 +90,50 @@ const connection = mysql.createConnection({
   multipleStatements: true // Permite ejecutar el script SQL completo
 });
 
+// Wrapper que exportaremos y que delega en `actualConnection` cuando esté disponible.
+const connection = {
+  query: (...args) => {
+    if (actualConnection && typeof actualConnection.query === 'function') {
+      return actualConnection.query(...args);
+    }
+    // Normalizar callback si existe
+    const cb = args.length && typeof args[args.length - 1] === 'function' ? args[args.length - 1] : null;
+    const err = new Error('Base de datos no disponible');
+    if (cb) return cb(err);
+    // Si no hay callback, devolver un rejected Promise (por compatibilidad con promise API)
+    return Promise.reject(err);
+  },
+  end: () => {
+    if (actualConnection && typeof actualConnection.end === 'function') {
+      return actualConnection.end();
+    }
+  }
+};
+
 /*
   Nota: este script ejecuta las sentencias SQL al iniciar la conexión.
-  - Si prefieres ejecutar la creación/seed sólo una vez, envuelve la ejecución
-    en una comprobación externa o coméntala después de la primera ejecución.
-  - Variables de entorno esperadas (añadir un archivo `.env` en la raíz):
-      DB_HOST=localhost
-      DB_USER=root
-      DB_PASSWORD=tu_password
-      DB_NAME=biblioteca
-      DB_PORT=3306
+  - Si la conexión falla, ahora no terminamos el proceso; en su lugar la app
+    puede seguir arrancando y los endpoints que dependan de la BD devolverán
+    un error controlado.
 */
 
-connection.connect((err) => {
+actualConnection.connect((err) => {
   if (err) {
     console.error("❌ Error al conectar a MySQL:", err.message);
     console.error("Soluciones posibles:");
     console.error("1. Verifica que MySQL esté ejecutándose");
     console.error("2. Revisa las variables de entorno en .env o en tu entorno");
     console.error("3. Crea la base de datos si no existe: CREATE DATABASE biblioteca;");
-    process.exit(1);
+    console.error('La aplicación continuará sin conexión a la base de datos.');
+    // Dejamos `actualConnection` tal cual; el wrapper `connection` devolverá errores controlados.
+    return;
   }
 
   console.log("✅ Conexión exitosa a MySQL ✅");
 
   // Ejecutar script de creación/seed (idempotente)
   console.log("Creando tablas e insertando datos (si es necesario)...");
-  connection.query(sqlScript, (err, results) => {
+  actualConnection.query(sqlScript, (err, results) => {
     if (err) {
       console.error("Error al ejecutar el script SQL:", err.message);
     } else {
@@ -123,8 +141,6 @@ connection.connect((err) => {
     }
 
     // NOTA: No cerramos la conexión aquí para que el resto de la app pueda usarla.
-    // Si quieres cerrarla después del setup, descomenta la siguiente línea:
-    // connection.end();
   });
 });
 
